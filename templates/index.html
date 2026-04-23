@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Calculator</title>
+    <style>
+      :root {
+        --bg: #0b1020;
+        --panel: rgba(255, 255, 255, 0.08);
+        --panel-2: rgba(255, 255, 255, 0.12);
+        --text: rgba(255, 255, 255, 0.92);
+        --muted: rgba(255, 255, 255, 0.72);
+        --border: rgba(255, 255, 255, 0.16);
+        --accent: #7c5cff;
+        --danger: #ff5c7a;
+        --ok: #4ade80;
+      }
+
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, "Apple Color Emoji",
+          "Segoe UI Emoji";
+        color: var(--text);
+        background:
+          radial-gradient(1200px 800px at 15% 20%, rgba(124, 92, 255, 0.28), transparent 55%),
+          radial-gradient(900px 700px at 75% 65%, rgba(34, 211, 238, 0.18), transparent 55%),
+          linear-gradient(180deg, #070a14 0%, var(--bg) 60%, #070a14 100%);
+        min-height: 100vh;
+        display: grid;
+        place-items: center;
+        padding: 28px 16px;
+      }
+
+      .wrap { width: min(920px, 100%); }
+
+      header {
+        display: flex;
+        justify-content: space-between;
+        align-items: baseline;
+        gap: 16px;
+        margin-bottom: 14px;
+      }
+
+      h1 { margin: 0; font-size: 22px; letter-spacing: 0.2px; }
+      .sub { margin: 0; color: var(--muted); font-size: 13px; }
+
+      .card {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 16px;
+        padding: 18px;
+        backdrop-filter: blur(10px);
+        box-shadow: 0 18px 60px rgba(0, 0, 0, 0.35);
+      }
+
+      .grid {
+        display: grid;
+        grid-template-columns: 1.2fr 1fr;
+        gap: 14px;
+      }
+      @media (max-width: 860px) { .grid { grid-template-columns: 1fr; } }
+
+      label { display: block; color: var(--muted); font-size: 13px; margin-bottom: 6px; }
+      .row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+      @media (max-width: 520px) { .row { grid-template-columns: 1fr; } }
+
+      input {
+        width: 100%;
+        padding: 12px 12px;
+        border-radius: 12px;
+        border: 1px solid var(--border);
+        background: rgba(0, 0, 0, 0.18);
+        color: var(--text);
+        outline: none;
+      }
+      input:focus { border-color: rgba(124, 92, 255, 0.75); box-shadow: 0 0 0 3px rgba(124, 92, 255, 0.18); }
+
+      .ops { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-top: 12px; }
+      @media (max-width: 520px) { .ops { grid-template-columns: repeat(2, 1fr); } }
+
+      button {
+        appearance: none;
+        border: 1px solid var(--border);
+        background: rgba(255, 255, 255, 0.06);
+        color: var(--text);
+        border-radius: 12px;
+        padding: 10px 10px;
+        cursor: pointer;
+        transition: transform 120ms ease, background 120ms ease, border-color 120ms ease;
+      }
+      button:hover { background: rgba(255, 255, 255, 0.09); border-color: rgba(255, 255, 255, 0.22); }
+      button:active { transform: translateY(1px); }
+      button.primary { border-color: rgba(124, 92, 255, 0.6); }
+
+      .result {
+        display: grid;
+        gap: 10px;
+        height: 100%;
+      }
+      .pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        border-radius: 999px;
+        padding: 6px 10px;
+        border: 1px solid var(--border);
+        background: rgba(0, 0, 0, 0.12);
+        color: var(--muted);
+        font-size: 12px;
+        width: fit-content;
+      }
+      .dot { width: 8px; height: 8px; border-radius: 50%; background: rgba(255, 255, 255, 0.35); }
+      .dot.ok { background: var(--ok); }
+      .dot.err { background: var(--danger); }
+
+      pre {
+        margin: 0;
+        padding: 12px;
+        border-radius: 12px;
+        border: 1px solid var(--border);
+        background: rgba(0, 0, 0, 0.22);
+        overflow: auto;
+        min-height: 132px;
+      }
+
+      .hint {
+        margin: 0;
+        color: var(--muted);
+        font-size: 12px;
+        line-height: 1.4;
+      }
+
+      a { color: rgba(124, 92, 255, 0.95); text-decoration: none; }
+      a:hover { text-decoration: underline; }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <header>
+        <div>
+          <h1>Calculator</h1>
+          <p class="sub">FastAPI + a tiny frontend</p>
+        </div>
+        <p class="sub">
+          API docs:
+          <a href="/docs" target="_blank" rel="noreferrer">/docs</a>
+        </p>
+      </header>
+
+      <div class="card grid">
+        <section>
+          <div class="row">
+            <div>
+              <label for="a">A</label>
+              <input id="a" type="number" inputmode="decimal" step="any" value="2" />
+            </div>
+            <div>
+              <label for="b">B</label>
+              <input id="b" type="number" inputmode="decimal" step="any" value="3" />
+            </div>
+          </div>
+
+          <div class="ops" style="margin-top: 14px">
+            <button class="primary" data-op="add">Add</button>
+            <button data-op="subtract">Subtract</button>
+            <button data-op="multiply">Multiply</button>
+            <button data-op="divide">Divide</button>
+          </div>
+
+          <p class="hint" style="margin-top: 14px">
+            Tip: you can also call the JSON endpoints directly, e.g.
+            <a href="/add?a=2&b=3" target="_blank" rel="noreferrer">/add?a=2&b=3</a>.
+          </p>
+        </section>
+
+        <section class="result">
+          <div class="pill" id="status">
+            <span class="dot" id="dot"></span>
+            <span id="statusText">Ready</span>
+          </div>
+
+          <pre id="out">{}</pre>
+
+          <p class="hint">
+            This UI uses <code>fetch()</code> to call your FastAPI endpoints on the same origin.
+          </p>
+        </section>
+      </div>
+    </div>
+
+    <script>
+      const aEl = document.getElementById("a");
+      const bEl = document.getElementById("b");
+      const outEl = document.getElementById("out");
+      const dotEl = document.getElementById("dot");
+      const statusTextEl = document.getElementById("statusText");
+
+      function setStatus(kind, text) {
+        dotEl.className = "dot" + (kind === "ok" ? " ok" : kind === "err" ? " err" : "");
+        statusTextEl.textContent = text;
+      }
+
+      function val(el) {
+        const n = Number(el.value);
+        return Number.isFinite(n) ? n : NaN;
+      }
+
+      async function run(op) {
+        const a = val(aEl);
+        const b = val(bEl);
+        if (!Number.isFinite(a) || !Number.isFinite(b)) {
+          setStatus("err", "Invalid input");
+          outEl.textContent = JSON.stringify({ detail: "Please enter valid numbers for A and B." }, null, 2);
+          return;
+        }
+
+        setStatus("", "Calculating…");
+        outEl.textContent = JSON.stringify({ operation: op, a, b }, null, 2);
+
+        const url = `/${op}?a=${encodeURIComponent(a)}&b=${encodeURIComponent(b)}`;
+        try {
+          const res = await fetch(url, { headers: { Accept: "application/json" } });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            setStatus("err", `Error (${res.status})`);
+            outEl.textContent = JSON.stringify(data, null, 2);
+            return;
+          }
+          setStatus("ok", "OK");
+          outEl.textContent = JSON.stringify(data, null, 2);
+        } catch (e) {
+          setStatus("err", "Network error");
+          outEl.textContent = JSON.stringify({ detail: String(e) }, null, 2);
+        }
+      }
+
+      document.querySelectorAll("button[data-op]").forEach((btn) => {
+        btn.addEventListener("click", () => run(btn.dataset.op));
+      });
+    </script>
+  </body>
+</html>
+
