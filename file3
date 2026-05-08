@@ -1,0 +1,291 @@
+'use server';
+
+import { db } from '@/shared/db/drizzle';
+import { order, invoice, label } from '@/shared/db/schema';
+import { and, or, eq, gte, lte, inArray, isNotNull } from 'drizzle-orm';
+import * as XLSX from 'xlsx';
+import {
+  ExportPnLRow,
+  PARALLEL_BATCH_SIZE,
+  PNL_EXPORT_HEADERS,
+  processInBatches,
+  processOrderForPnLExport,
+  ProductDataCacheEntry,
+} from './pnl-export-shared';
+import { DEFAULT_COUNTRY_DISCOUNT_PERCENTAGE } from '@/shared/config/constants';
+
+export type { ExportPnLRow };
+
+export async function exportPnLToExcel(
+  startDate: Date,
+  endDate: Date
+): Promise<{ success: boolean; buffer?: string; error?: string }> {
+  try {
+    // Normalize dates to start and end of day for proper filtering
+    const startOfDay = new Date(startDate);
+    startOfDay.setHours(0, 0, 0, 0);
+
+    const endOfDay = new Date(endDate);
+    endOfDay.setHours(23, 59, 59, 999);
+
+    console.log('[Export PnL]: Starting export for date range:', startOfDay, 'to', endOfDay);
+
+    // Query invoices with labels that have tracking numbers in date range
+    // Include all orders with tracking numbers, not just completed ones
+    const invoicesWithTracking = await db
+      .select({
+        invoice: invoice,
+        label: label,
+        orderId: invoice.order_id,
+      })
+      .from(invoice)
+      .innerJoin(label, eq(invoice.id, label.invoice_id))
+      .where(
+        and(
+          or(
+            // Has FedEx tracking code
+            isNotNull(label.fedex_tracking_code),
+            // Has UPS tracking code
+            isNotNull(label.ups_tracking_code)
+          ),
+          gte(label.created_at, startOfDay),
+          lte(label.created_at, endOfDay)
+        )
+      );
+
+    // Get unique order IDs (filter out nulls)
+    const orderIds = [
+      ...new Set(
+        invoicesWithTracking.map((inv) => inv.orderId).filter((id): id is string => id !== null)
+      ),
+    ];
+
+    if (orderIds.length === 0) {
+      console.log('[Export PnL]: No orders with tracking numbers found in date range');
+      // Return empty Excel file with both sheets
+      const worksheet = XLSX.utils.aoa_to_sheet([[...PNL_EXPORT_HEADERS]]);
+      const workbook = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(workbook, worksheet, 'PnL & Shipping Costs');
+      
+      const orderDetailsHeaders = [
+        'Order number',
+        'Product',
+        'Product variant',
+        'Quantity',
+        'COGS',
+        'Total Selling price',
+        'Turkish selling price',
+      ];
+      const orderDetailsWorksheet = XLSX.utils.aoa_to_sheet([orderDetailsHeaders]);
+      XLSX.utils.book_append_sheet(workbook, orderDetailsWorksheet, 'order details');
+      
+      const buffer = XLSX.write(workbook, { type: 'base64', bookType: 'xlsx' });
+      return { success: true, buffer };
+    }
+
+    // Query orders with their products and invoices
+    const ordersWithTracking = await db.query.order.findMany({
+      where: (order, { inArray }) => inArray(order.id, orderIds),
+      with: {
+        products: true,
+        invoices: {
+          with: {
+            labels: true,
+          },
+        },
+      },
+    });
+
+    console.log(`[Export PnL]: Found ${ordersWithTracking.length} orders with tracking numbers`);
+
+    // Create shared product data cache to avoid duplicate API calls
+    const productDataCache = new Map<string, ProductDataCacheEntry>();
+
+    // Process single order and return its export rows
+    const processOrder = async (
+      orderData: (typeof ordersWithTracking)[0]
+    ): Promise<ExportPnLRow[]> => {
+      return processOrderForPnLExport(orderData, startOfDay, endOfDay, {
+        includeUnfulfilled: false,
+        logPrefix: '[Export PnL]',
+        productDataCache, // Pass shared cache
+      });
+    };
+
+    // Process orders in parallel batches for better performance
+    console.log(
+      `[Export PnL]: Processing ${ordersWithTracking.length} orders in batches of ${PARALLEL_BATCH_SIZE}...`
+    );
+    const startTime = Date.now();
+
+    const orderResults = await processInBatches(
+      ordersWithTracking,
+      PARALLEL_BATCH_SIZE,
+      processOrder
+    );
+
+    // Collect all export rows from successful order processing
+    const exportRows: ExportPnLRow[] = [];
+    orderResults.forEach((result, index) => {
+      if (result.status === 'fulfilled') {
+        exportRows.push(...result.value);
+      } else {
+        console.error(
+          `[Export PnL]: Failed to process order ${ordersWithTracking[index]?.shopify_order_name}:`,
+          result.reason
+        );
+      }
+    });
+
+    const processingTime = ((Date.now() - startTime) / 1000).toFixed(2);
+    console.log(`[Export PnL]: Generated ${exportRows.length} rows in ${processingTime}s`);
+
+    if (exportRows.length === 0) {
+      console.log('[Export PnL]: No data to export, creating empty sheet with headers');
+    }
+
+    // Convert rows to array format with proper header mapping
+    // Ensure all values are strings/numbers, not objects
+    const data = exportRows.map((row) => [
+      String(row.shippingDate || ''),
+      String(row.orderNumber || ''),
+      String(row.customerName || ''),
+      String(row.turkeyRevenue || ''),
+      String(row.shippingWeight || '0'),
+      String(row.boxSize || ''),
+      String(row.shippingEstimation || '0'),
+      String(row.shippingCompany || ''),
+      String(row.trackingNumber || 'N/A'),
+      String(row.masterTrackingNumber || 'N/A'),
+      String(row.hsCodes || 'N/A'),
+      String(row.totalPrice || '0'),
+      String(row.cogs || '0.00'),
+      String(row.grossMargin || '0%'),
+      String(row.profitLossUsd || '0.00'),
+      String(row.customTax || '0.00'),
+      String(row.customProcessFee || '0.00'),
+      String(row.totalCost || '0.00'),
+      String(row.fedexActualWeight || 'N/A'),
+      String(row.fedexRatedWeight || 'N/A'),
+      String(row.fedexShippingCost || 'N/A'),
+    ]);
+
+    console.log('[Export PnL]: Sample data row:', data[0] || 'No data');
+
+    // Create worksheet with headers and data
+    const worksheet = XLSX.utils.aoa_to_sheet([[...PNL_EXPORT_HEADERS], ...data]);
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, worksheet, 'PnL & Shipping Costs');
+
+    // Collect order details for the new sheet
+    console.log('[Export PnL]: Collecting order details...');
+    
+    // Collect all products from valid orders
+    interface ProductForDetails {
+      orderNumber: string;
+      productId: string;
+      product: string;
+      productVariant: string | null;
+      quantity: number;
+      sellingPrice: number;
+    }
+
+    const productsToProcess: ProductForDetails[] = [];
+    
+    for (const orderData of ordersWithTracking) {
+      // Check if this order has invoices with tracking numbers in date range
+      const hasValidInvoices = orderData.invoices.some((inv) => {
+        return inv.labels.some(
+          (lbl) =>
+            lbl.created_at &&
+            lbl.created_at >= startOfDay &&
+            lbl.created_at <= endOfDay &&
+            (lbl.fedex_tracking_code || lbl.ups_tracking_code)
+        );
+      });
+
+      if (!hasValidInvoices) {
+        continue;
+      }
+
+      // Collect all products from this order
+      for (const product of orderData.products) {
+        const quantity = parseFloat(product.shopify_product_quantity || '0');
+        const sellingPrice = parseFloat(product.shopify_product_price || '0');
+        
+        productsToProcess.push({
+          orderNumber: orderData.shopify_order_name,
+          productId: product.shopify_product_id,
+          product: product.shopify_product_title || '',
+          productVariant: product.shopify_product_variant_title || null,
+          quantity,
+          sellingPrice,
+        });
+      }
+    }
+
+    // Process products using the shared cache (already populated during order processing)
+    const orderDetailsRows = productsToProcess.map((product) => {
+      const cachedData = productDataCache.get(product.productId);
+      const unitCost = cachedData?.unitCost || 0;
+      const cogs = unitCost * product.quantity;
+      
+      // Calculate total selling price as quantity * unit selling price
+      const totalSellingPrice = product.quantity * product.sellingPrice;
+      // Turkish selling price = total selling price * discount percentage
+      const discountMultiplier = parseFloat(DEFAULT_COUNTRY_DISCOUNT_PERCENTAGE) / 100;
+      const turkishSellingPrice = totalSellingPrice * discountMultiplier;
+      
+      return {
+        orderNumber: product.orderNumber,
+        product: product.product,
+        productVariant: product.productVariant || '',
+        quantity: product.quantity,
+        cogs,
+        totalSellingPrice,
+        turkishSellingPrice,
+      };
+    });
+
+    // Create order details worksheet
+    const orderDetailsHeaders = [
+      'Order number',
+      'Product',
+      'Product variant',
+      'Quantity',
+      'COGS',
+      'Total Selling price',
+      'Turkish selling price',
+    ];
+    const orderDetailsData = orderDetailsRows.map((row) => [
+      String(row.orderNumber || ''),
+      String(row.product || ''),
+      String(row.productVariant || ''),
+      String(row.quantity || '0'),
+      String(row.cogs.toFixed(2) || '0.00'),
+      String(row.totalSellingPrice.toFixed(2) || '0.00'),
+      String(row.turkishSellingPrice.toFixed(2) || '0.00'),
+    ]);
+
+    const orderDetailsWorksheet = XLSX.utils.aoa_to_sheet([
+      orderDetailsHeaders,
+      ...orderDetailsData,
+    ]);
+    XLSX.utils.book_append_sheet(workbook, orderDetailsWorksheet, 'order details');
+
+    console.log(`[Export PnL]: Generated ${orderDetailsRows.length} order detail rows`);
+
+    // Generate buffer and convert to base64 for transmission
+    const buffer = XLSX.write(workbook, { type: 'base64', bookType: 'xlsx' });
+
+    console.log('[Export PnL]: Excel file generated successfully');
+
+    return { success: true, buffer };
+  } catch (error) {
+    console.error('[Export PnL]: Error exporting data:', error);
+    return {
+      success: false,
+      error: error instanceof Error ? error.message : 'Unknown error occurred',
+    };
+  }
+}
